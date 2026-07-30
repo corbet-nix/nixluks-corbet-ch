@@ -4,7 +4,7 @@
 
 This module is an extraction, not an invention. The serial-unlock-with-
 keyring-cache mechanism is lifted directly from the sibling
-[nixnas](https://github.com/julian-corbet/nixnas-corbet-ch) project's
+[nixnas](https://github.com/julian-corbet/nixnas) project's
 `modules/storage/connect.nix` (`storage.unlock`), which has run in
 production against real disks. What follows restates that design in
 host-agnostic terms.
@@ -32,13 +32,13 @@ that looks for a host with many volumes.
 connect.nix's own implementation relies on `attrNames`, which Nix guarantees
 returns lexicographically sorted names — a fine solution for an appliance
 where the operator names disks `archive0`, `archive1`, … in the order they
-should open. It is a worse fit for a fleet member, a rescue image, or a
+should open. It is a worse fit for a host, a rescue image, or a
 vault, where a volume's most natural name (a role: `vault`, `primary`,
 `backup-target`) often has no relationship to the order it should unlock in.
 nixluks makes `order` its own field for exactly this reason: naming and
 sequencing are different concerns, and forcing one to encode the other is
 the kind of coupling this whole family of modules tries not to introduce
-(see nixstorage's own `nixid`/`nixstorage` split for the same argument made
+(see nixstorage's own `nixiam`/`nixstorage` split for the same argument made
 about identity and storage shape). The determinism connect.nix's own header
 calls load-bearing is preserved exactly — `order` with the volume name as a
 tie-break is still a total, repeatable ordering, just sourced from a field
@@ -66,10 +66,12 @@ passphrase.
 
 ## Hot mode, and why it is a single two-value stance
 
-`raiseMode` answers one question — has something upstream of this module
-already opened every declared volume by the time stage-2 starts? — never a
-richer per-volume policy, because the underlying reality it describes is
-whole-host, not per-volume: an initrd unlock (nixboot's own `remoteUnlock`)
+`raiseMode` answers one question — has every declared volume already been
+opened by the time stage-2 starts? — never a richer per-volume policy,
+because the underlying reality it describes is whole-host, not per-volume:
+an initrd unlock (this repo's own `modules/initrd.nix`,
+`volumes.<name>.initrdUnlock.*` — a distinct mechanism from nixboot's
+`remoteUnlock`, which guards the initrd-SSH host key, not a LUKS member)
 either ran against the whole set the initrd knew about, or it didn't; there
 is no scenario where half a host's declared volumes arrive pre-opened and
 half do not, without that already being two different hosts' worth of
@@ -100,7 +102,7 @@ in the VM test.
 
 ## `nixluks-verify` and the failure it exists to catch
 
-The motivating case is concrete, not hypothetical: a key on this fleet was
+The motivating case is concrete, not hypothetical: a key on a real host had
 rotated twice and lost twice, and nothing noticed either time — because
 nothing was reading the header back and comparing it to what was supposed to
 be there. `cryptsetup luksDump --dump-json-metadata` reports a LUKS2
