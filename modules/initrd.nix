@@ -43,7 +43,16 @@
 { config, lib, ... }:
 let
   cfg = config.nixluks;
-  inherit (lib) mkIf optional listToAttrs nameValuePair imap0 filter sort attrNames;
+  inherit (lib)
+    mkIf
+    optional
+    listToAttrs
+    nameValuePair
+    imap0
+    filter
+    sort
+    attrNames
+    ;
 
   enabledNames = filter (n: cfg.volumes.${n}.initrdUnlock.enable) (attrNames cfg.volumes);
 
@@ -53,37 +62,52 @@ let
   # divergent tie-break here would let the two chains disagree about which volume opens first.
   # Proven identical by checks/initrd.nix's own "same order as the post-boot chain" fixture, not
   # merely asserted in this comment.
-  byOrder = a: b:
-    let oa = cfg.volumes.${a}.order; ob = cfg.volumes.${b}.order;
-    in if oa != ob then oa < ob else a < b;
+  byOrder =
+    a: b:
+    let
+      oa = cfg.volumes.${a}.order;
+      ob = cfg.volumes.${b}.order;
+    in
+    if oa != ob then oa < ob else a < b;
   sortedEnabledNames = sort byOrder enabledNames;
 
   unlockUnitName = n: "systemd-cryptsetup@${n}.service";
 in
 {
   config = mkIf (cfg.enable && enabledNames != [ ]) {
-    boot.initrd.luks.devices = listToAttrs (map
-      (n:
-        let v = cfg.volumes.${n};
-        in nameValuePair n {
+    boot.initrd.luks.devices = listToAttrs (
+      map (
+        n:
+        let
+          v = cfg.volumes.${n};
+        in
+        nameValuePair n {
           device = v.device;
           crypttabExtraOpts =
-            if v.initrdUnlock.critical
-            then [ "x-systemd.device-timeout=0" ]
-            else [ "nofail" "x-systemd.device-timeout=${toString v.initrdUnlock.timeoutSec}s" ];
-        })
-      enabledNames);
+            if v.initrdUnlock.critical then
+              [ "x-systemd.device-timeout=0" ]
+            else
+              [
+                "nofail"
+                "x-systemd.device-timeout=${toString v.initrdUnlock.timeoutSec}s"
+              ];
+        }
+      ) enabledNames
+    );
 
     # Serialise EVERY initrd-enabled volume -- critical and non-critical alike -- into one
     # keyring-cache chain: the first in declared `order` prompts, every later one opens silently.
     # Harmless if this host's `raiseMode` is somehow still "cold" at the moment this evaluates --
     # modules/nixluks.nix's own assertion (any volume with initrdUnlock.enable = true requires
     # raiseMode = "preopened") refuses that combination outright before it ever reaches here.
-    boot.initrd.systemd.services = listToAttrs (imap0
-      (i: n: nameValuePair "systemd-cryptsetup@${n}" {
-        overrideStrategy = "asDropin";
-        after = optional (i > 0) (unlockUnitName (lib.elemAt sortedEnabledNames (i - 1)));
-      })
-      sortedEnabledNames);
+    boot.initrd.systemd.services = listToAttrs (
+      imap0 (
+        i: n:
+        nameValuePair "systemd-cryptsetup@${n}" {
+          overrideStrategy = "asDropin";
+          after = optional (i > 0) (unlockUnitName (lib.elemAt sortedEnabledNames (i - 1)));
+        }
+      ) sortedEnabledNames
+    );
   };
 }

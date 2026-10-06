@@ -13,10 +13,18 @@
     system-manager.inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { self, nixpkgs, system-manager }:
+  outputs =
+    {
+      self,
+      nixpkgs,
+      system-manager,
+    }:
     let
       lib = nixpkgs.lib;
-      supportedSystems = [ "x86_64-linux" "aarch64-linux" ];
+      supportedSystems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
       forAllSystems = lib.genAttrs supportedSystems;
       pkgsFor = system: import nixpkgs { inherit system; };
     in
@@ -44,7 +52,8 @@
       # exposes lib.catalogue and nixvault exposes lib.manifest.
       lib.devicePathType = import ./lib/device-path.nix { inherit lib; };
 
-      checks = forAllSystems (system:
+      checks = forAllSystems (
+        system:
         (import ./checks {
           pkgs = pkgsFor system;
           inherit lib nixpkgs system;
@@ -56,8 +65,9 @@
           inherit lib nixpkgs system;
           nixluksModule = self.nixosModules.nixluks;
           nixluksInitrdModule = self.nixosModules.initrd;
-        }));
+        })
+      );
 
-      formatter = forAllSystems (system: (pkgsFor system).nixpkgs-fmt);
+      formatter = forAllSystems (system: (pkgsFor system).nixfmt-rfc-style);
     };
 }

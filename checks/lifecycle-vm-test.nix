@@ -141,7 +141,11 @@ pkgs.testers.nixosTest {
       answerAskPassword
     ];
 
-    boot.kernelModules = [ "dm-crypt" "dm_mod" "loop" ];
+    boot.kernelModules = [
+      "dm-crypt"
+      "dm_mod"
+      "loop"
+    ];
 
     virtualisation.memorySize = 1024;
     virtualisation.cores = 2;

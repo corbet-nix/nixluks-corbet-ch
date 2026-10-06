@@ -184,14 +184,37 @@
 # either, unlike nixram's zswap/oomd surface, which genuinely does need a NixOS-only escape hatch
 # on one backend (see that project's own system-manager/ split for the case where "one file" is
 # NOT the honest answer).
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.nixluks;
   inherit (lib)
-    mkEnableOption mkOption mkIf mkMerge types literalExpression
-    concatStringsSep concatMapStringsSep mapAttrsToList listToAttrs nameValuePair
-    imap0 optional optionals optionalAttrs optionalString sort filter filterAttrs attrNames;
+    mkEnableOption
+    mkOption
+    mkIf
+    mkMerge
+    types
+    literalExpression
+    concatStringsSep
+    concatMapStringsSep
+    mapAttrsToList
+    listToAttrs
+    nameValuePair
+    imap0
+    optional
+    optionals
+    optionalAttrs
+    optionalString
+    sort
+    filter
+    filterAttrs
+    attrNames
+    ;
 
   devicePathType = import ../lib/device-path.nix { inherit lib; };
 
@@ -213,9 +236,13 @@ let
   # load-bearing (the serial chain only keeps the keyring cache warm if the order is fixed and
   # repeatable) -- restated with an explicit field instead of connect.nix's own `attrNames` sort,
   # because a host's/vault's/rescue's volumes are not always nameable in the order they should open.
-  byOrder = a: b:
-    let oa = cfg.volumes.${a}.order; ob = cfg.volumes.${b}.order;
-    in if oa != ob then oa < ob else a < b;
+  byOrder =
+    a: b:
+    let
+      oa = cfg.volumes.${a}.order;
+      ob = cfg.volumes.${b}.order;
+    in
+    if oa != ob then oa < ob else a < b;
   sortedNames = sort byOrder volNames;
 
   unlockUnitName = n: "systemd-cryptsetup@${n}.service";
@@ -240,8 +267,9 @@ let
   # present purely so header backup and verification can see it.
   managedNames = filter (n: cfg.volumes.${n}.manageUnlock) sortedNames;
 
-  crypttab = concatStringsSep "\n"
-    (map (n: "${n} ${cfg.volumes.${n}.device} none luks,noauto,nofail") managedNames);
+  crypttab = concatStringsSep "\n" (
+    map (n: "${n} ${cfg.volumes.${n}.device} none luks,noauto,nofail") managedNames
+  );
 
   volumesWithBackup = filterAttrs (_: v: v.headerBackup.destination != null) cfg.volumes;
   backupNames = attrNames volumesWithBackup;
@@ -252,7 +280,11 @@ let
   # trust at runtime alone; `nixluks-backup-headers`'s own `checkPrivateDir` is the runtime half of
   # this same check, for the destinations that pass this eval-time filter but whose parent
   # directory's ACTUAL permissions turn out to be wrong when the tool runs.
-  unsafeBackupPrefixes = [ "/tmp/" "/var/tmp/" "/dev/shm/" ];
+  unsafeBackupPrefixes = [
+    "/tmp/"
+    "/var/tmp/"
+    "/dev/shm/"
+  ];
   isUnsafeBackupPath = p: lib.any (pre: lib.hasPrefix pre p) unsafeBackupPrefixes;
 
   nixluks-unlock = pkgs.writeShellApplication {
@@ -283,7 +315,10 @@ let
 
   nixluks-backup-headers = pkgs.writeShellApplication {
     name = "nixluks-backup-headers";
-    runtimeInputs = [ pkgs.cryptsetup pkgs.coreutils ];
+    runtimeInputs = [
+      pkgs.cryptsetup
+      pkgs.coreutils
+    ];
     text = ''
       # nixluks-backup-headers -- copies each declared volume's LUKS header (the KDF-wrapped
       # master key and every keyslot, never the passphrase, never anything decrypted) to its
@@ -298,7 +333,9 @@ let
       set +o errexit
       fail=0
       ${concatMapStringsSep "\n" (n: ''
-        echo "== ${n} (role: ${if cfg.volumes.${n}.role == null then "unspecified" else cfg.volumes.${n}.role}) -> ${cfg.volumes.${n}.headerBackup.destination}"
+        echo "== ${n} (role: ${
+          if cfg.volumes.${n}.role == null then "unspecified" else cfg.volumes.${n}.role
+        }) -> ${cfg.volumes.${n}.headerBackup.destination}"
         dest="${cfg.volumes.${n}.headerBackup.destination}"
         destdir="$(dirname "$dest")"
         # FLAT, deliberately. An earlier version nested the permission check inside the
@@ -356,11 +393,13 @@ let
     set +o errexit
     fail=0
 
-    ${concatMapStringsSep "\n" (n:
+    ${concatMapStringsSep "\n" (
+      n:
       let
         v = cfg.volumes.${n};
         roleLabel = if v.role == null then "unspecified" else v.role;
-      in ''
+      in
+      ''
         echo "== ${n} (role: ${roleLabel}, device: ${v.device})"
         if [ ! -e "${v.device}" ]; then
           echo "WARN  ${n}: ${v.device} does not exist right now -- disk absent/not attached (non-fatal, same stance as an unlock target that never fails the whole set for one missing member)"
@@ -400,9 +439,11 @@ let
                 fail=1
               fi
             ''}
-            ${optionalString (v.expect.cipher == null && v.expect.slotCount == null && v.expect.kdf == null) ''
-              echo "SKIP  ${n}: no expected header shape declared (volumes.${n}.expect.*) -- nothing to compare"
-            ''}
+            ${optionalString (v.expect.cipher == null && v.expect.slotCount == null && v.expect.kdf == null)
+              ''
+                echo "SKIP  ${n}: no expected header shape declared (volumes.${n}.expect.*) -- nothing to compare"
+              ''
+            }
           fi
         fi
       ''
@@ -417,254 +458,272 @@ let
 
   nixluks-verify = pkgs.writeShellApplication {
     name = "nixluks-verify";
-    runtimeInputs = [ pkgs.cryptsetup pkgs.jq pkgs.coreutils pkgs.gnused ];
+    runtimeInputs = [
+      pkgs.cryptsetup
+      pkgs.jq
+      pkgs.coreutils
+      pkgs.gnused
+    ];
     text = verifyScript;
   };
 
-  volumeModule = { name, config, ... }:
+  volumeModule =
+    { name, config, ... }:
     let
       # Resolved once, here, so the `device` default below and the "unknown name" assertion in
       # the top-level `assertions` list agree on exactly the same lookup. Deliberately NOT a
       # fallback to some placeholder when the name is missing from the table -- see `fromDisk`'s
       # own description for why that must be a loud, named failure rather than a quiet null.
       resolvedDevice =
-        if config.fromDisk == null then null
-        else if nsDisks ? ${config.fromDisk} then nsDisks.${config.fromDisk}.device
-        else null;
-    in {
-    options = {
-      fromDisk = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        example = "primary-pool-disk0";
-        description = ''
-          Name of an entry in `nixstorage.disks` (this host's physical-disk table -- see that
-          repo's own modules/disks.nix) naming the device this LUKS container actually lives on.
-          When set, `device` DEFAULTS to that entry's `.device` path instead of the same by-id/
-          by-uuid string being typed a second time in this module.
-
-          THE INCIDENT THIS CLOSES: nixstorage's own disks.nix header documents that
-          `nixluks.volumes.<name>.device` was one of THREE independent places typing the same
-          physical disk's by-id string with nothing asserting they agreed -- `nixstorage.layout`
-          (which WRITES PARTITION TABLES), this option, and nixvault's own device fields. A
-          drifted string here means an unlock declaration and a layout run disagree about which
-          disk is which -- and the drift does not even need a typo to happen: on 2026-07-29 a
-          reboot alone moved a rescue stick from sdr to sdq while an unrelated blank 239 GiB
-          drive took over sdr, so a perfectly correct by-id string typed once can go stale the
-          moment a disk is re-seated. `nixstorage.disks` is the one place that gets corrected
-          when that happens; naming it here means this volume inherits the fix for free instead
-          of needing its own separate edit.
-
-          Leave null to type `device` directly, exactly as nixluks has always worked -- a host
-          that carves its own medium, or has no `nixstorage` import at all, is unaffected.
-          nixluks never imports nixstorage and reads it defensively
-          (`config.nixstorage.disks or { }`), so this is inert if nixstorage is absent. Setting
-          `device` explicitly always wins over whatever `fromDisk` would have resolved to -- this
-          option only ever supplies a DEFAULT, never a forced value.
-        '';
-      };
-
-      device = mkOption ({
-        type = devicePathType;
-        example = literalExpression ''"/dev/disk/by-uuid/f47ac10b-58cc-4372-a567-0e02b2c3d479"'';
-        description = ''
-          Which LUKS2 container this is, by a STABLE path -- `/dev/disk/by-id/…` (this physical
-          disk instance) or `/dev/disk/by-uuid/…` (this LUKS container's own UUID, follows the
-          ciphertext even onto a different physical disk). NEVER a bare `/dev/sdX` or
-          `/dev/nvme0n1pN` -- kernel enumeration order is not guaranteed stable across a reboot.
-          Opens at `/dev/mapper/${name}` (the attribute name IS the mapper name).
-
-          Required unless `fromDisk` names a `nixstorage.disks` entry -- see that option. There
-          is deliberately NO fallback default when neither is given: a LUKS volume nixluks does
-          not know how to reach is a configuration error to catch at build time, never a value
-          to guess at.
-        '';
-      } // lib.optionalAttrs (resolvedDevice != null) {
-        default = resolvedDevice;
-        defaultText = literalExpression
-          "nixstorage.disks.<fromDisk>.device, resolved via this volume's own fromDisk";
-      });
-      order = mkOption {
-        type = types.int;
-        example = 10;
-        description = ''
-          Where this volume sits in the SERIAL unlock chain, lowest first (ties broken by name).
-          Only ever changes which prompt comes first -- the first passphrase entered is cached in
-          the kernel keyring and opens every later volume in the chain silently, so put whichever
-          volume the operator is most likely to have the passphrase memorised for first. Every
-          volume needs its own value; two volumes sharing one is a build failure (see
-          checks/default.nix), not a silently-resolved tie.
-        '';
-      };
-      role = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        example = "primary data pool";
-        description = ''
-          Free-text label for what this volume IS, for a human reading `nixluks-verify` output or
-          a rescue runbook -- nixluks never branches on this value, it only prints it back.
-        '';
-      };
-      manageUnlock = mkOption {
-        type = types.bool;
-        default = true;
-        example = false;
-        description = ''
-          Whether nixluks OWNS this volume's unlock: its `/etc/crypttab` line and its
-          place in the serialised `systemd-cryptsetup@` ordering chain.
-
-          Set false to use nixluks for header backup and drift verification ONLY,
-          on a volume whose unlock some other module already owns.
-
-          THIS EXISTS BECAUSE THE ALTERNATIVE FAILS SILENTLY. `environment.etc` is a
-          mergeable `lines` type, so declaring a volume here that another module also
-          declares does NOT produce a build error -- it produces a crypttab with TWO
-          entries for the same mapper name, and two independent `after=` chains racing
-          to open one device. That is "two owners of one fact", and it is precisely
-          what a consolidation onto this module is supposed to eliminate rather than
-          introduce.
-
-          The concrete case: a host whose initrd already unlocks every member from one
-          passphrase (see the HOT MODE section) wants this module's
-          `nixluks-backup-headers` and `nixluks-verify` without a second unlock path.
-          Both of those tools only ever touch the raw `.device` path, never
-          `/dev/mapper/<name>`, so they work perfectly well with `manageUnlock = false`.
-
-          Renaming the mapper to dodge the collision instead is WORSE, not better: it
-          creates a genuinely separate dm-crypt mapping over the same physical device.
-        '';
-      };
-
-      initrdUnlock = {
-        enable = mkOption {
-          type = types.bool;
-          default = false;
-          example = true;
-          description = ''
-            Open THIS volume in the INITRD (stage 1, before switch-root) instead of -- or in
-            addition to being merely declared for -- the post-boot chain this file itself owns.
-            Read ONLY by `modules/initrd.nix`, a SEPARATE NixOS-only `nixosModule` (never part of
-            `systemManagerModules` -- system-manager has no `boot.initrd.*` surface at all, see
-            this file's own "ONE FILE, BOTH BACKENDS" header). Declaring the fact here, on the
-            volume itself, keeps ONE table of "which volumes exist and in what order" even though
-            two different files act on it -- the alternative (a second, independently-typed volume
-            list in modules/initrd.nix) is exactly the "two owners of one fact" class of bug
-            `manageUnlock`'s own doc names above.
-
-            REQUIRES `raiseMode = "preopened"` (asserted below): a volume this flag opens in the
-            initrd is, by the time stage-2 starts, already exactly the state `raiseMode =
-            "preopened"` describes -- `nixluks-storage.target` must never also try to raise the
-            post-boot `systemd-cryptsetup@` chain for it (at best a no-op, at worst -- per this
-            file's own HOT MODE section -- a second prompt for a passphrase already consumed once).
-
-            THE INCIDENT THIS CLOSES: nixnas's own `modules/store/location.nix` runs precisely
-            this mechanism today -- the identical serial-unlock-with-keyring-cache chain this file
-            already generalised for stage 2, run one stage earlier, for the volumes that must be
-            open before `/` and `/nix` even exist -- with NO extraction anywhere: not in this
-            file (which only ever covered stage 2), and not in nixboot (whose own `remoteUnlock`
-            guards a different secret entirely -- see the SCOPE note above). A host that is not
-            nixnas and needs the SAME thing (a hot store, a root-on-network-disk, any host whose
-            `/` or `/nix` is itself LUKS) had nowhere to get it before `modules/initrd.nix`.
-          '';
-        };
-
-        critical = mkOption {
-          type = types.bool;
-          default = false;
-          example = true;
-          description = ''
-            Only read when `initrdUnlock.enable = true`. Is this volume needed to reach
-            switch-root AT ALL (it backs `/` or `/nix`, or a device the initrd's own root/store
-            mount depends on)? true pins `x-systemd.device-timeout=0` -- an INFINITE wait for the
-            backing device job -- and a missing/failed unlock correctly STOPS the boot. false
-            (the default): `nofail` plus a FINITE wait (`initrdUnlock.timeoutSec`) -- a missing or
-            dead disk is skipped, never blocks the boot -- the data-member stance.
-
-            THE FIELD INCIDENT THIS PINS: nixnas's own `modules/boot/disk.nix` documents a real
-            lockout (2026-07-04) -- a slow-POST server plus an unanswered LUKS prompt hit
-            systemd's `DefaultDeviceTimeoutSec` (90s) on the BACKING DEVICE JOB (not the password
-            query, which already waits forever) and dropped into a locked emergency shell with no
-            root credential yet. `x-systemd.device-timeout=0` on the crypttab entry is the proven
-            fix; `nixnas.modules.store.location` applies it unconditionally to every boot-critical
-            member and never to a data member (which wants the OPPOSITE: fail fast past a
-            reasonable wait, never hang the boot on a disk that legitimately is not there).
-            Getting this backwards for even one volume reproduces one incident or the other --
-            hence a single explicit bool per volume, never a global default guessed at.
-          '';
-        };
-
-        timeoutSec = mkOption {
-          type = types.ints.unsigned;
-          default = 45;
-          example = 45;
-          description = ''
-            Only read when `initrdUnlock.enable = true` AND `initrdUnlock.critical = false`
-            (a critical member's wait is unconditionally INFINITE -- see `critical`'s own doc --
-            this value is never consulted for one). How many seconds the backing device job waits
-            before this NON-critical volume is skipped (`nofail`) rather than blocking the boot.
-            Default 45 matches nixnas's own hardcoded value (`modules/store/location.nix`: "45 s:
-            generous enough for cold-boot HDD/SMR enumeration + spin-up, still FINITE so a
-            genuinely dead/absent archive disk is skipped ... rather than hanging the boot
-            forever"), generalised into a per-volume option rather than restated as a second
-            constant that could drift from the first.
-          '';
-        };
-      };
-
-      headerBackup.destination = mkOption {
-        type = types.nullOr types.path;
-        default = null;
-        example = literalExpression ''"/mnt/vault/luksHeaderBackups/archive0.img"'';
-        description = ''
-          Where `nixluks-backup-headers` writes this volume's `cryptsetup luksHeaderBackup`
-          output. Contains the KDF-wrapped master key (not the passphrase, but with the
-          passphrase it opens everything -- see this module's own "HEADER BACKUPS ARE SENSITIVE"
-          header section) -- refused outright under `/tmp`, `/var/tmp`, or `/dev/shm`, and refused
-          again at runtime if the destination directory grants group/other access. `null`
-          (default): this volume's header is never backed up by this module. A vault (nixvault or
-          otherwise) mounted locally is exactly the right kind of destination -- see this file's
-          own "vs nixvault" SCOPE note: a vault is just another declared member of the unlock
-          chain, and its mountpoint is a perfectly good place for the OTHER volumes' header
-          backups to land.
-        '';
-      };
-      expect = {
-        cipher = mkOption {
+        if config.fromDisk == null then
+          null
+        else if nsDisks ? ${config.fromDisk} then
+          nsDisks.${config.fromDisk}.device
+        else
+          null;
+    in
+    {
+      options = {
+        fromDisk = mkOption {
           type = types.nullOr types.str;
           default = null;
-          example = "aes-xts-plain64";
+          example = "primary-pool-disk0";
           description = ''
-            Expected cipher spec, exactly as `cryptsetup luksDump --dump-json-metadata` reports it
-            (segment 0's `encryption` field). Public metadata -- readable without a passphrase --
-            checked here only so `nixluks-verify` catches a live header that no longer matches what
-            was declared. `null`: don't check.
+            Name of an entry in `nixstorage.disks` (this host's physical-disk table -- see that
+            repo's own modules/disks.nix) naming the device this LUKS container actually lives on.
+            When set, `device` DEFAULTS to that entry's `.device` path instead of the same by-id/
+            by-uuid string being typed a second time in this module.
+
+            THE INCIDENT THIS CLOSES: nixstorage's own disks.nix header documents that
+            `nixluks.volumes.<name>.device` was one of THREE independent places typing the same
+            physical disk's by-id string with nothing asserting they agreed -- `nixstorage.layout`
+            (which WRITES PARTITION TABLES), this option, and nixvault's own device fields. A
+            drifted string here means an unlock declaration and a layout run disagree about which
+            disk is which -- and the drift does not even need a typo to happen: on 2026-07-29 a
+            reboot alone moved a rescue stick from sdr to sdq while an unrelated blank 239 GiB
+            drive took over sdr, so a perfectly correct by-id string typed once can go stale the
+            moment a disk is re-seated. `nixstorage.disks` is the one place that gets corrected
+            when that happens; naming it here means this volume inherits the fix for free instead
+            of needing its own separate edit.
+
+            Leave null to type `device` directly, exactly as nixluks has always worked -- a host
+            that carves its own medium, or has no `nixstorage` import at all, is unaffected.
+            nixluks never imports nixstorage and reads it defensively
+            (`config.nixstorage.disks or { }`), so this is inert if nixstorage is absent. Setting
+            `device` explicitly always wins over whatever `fromDisk` would have resolved to -- this
+            option only ever supplies a DEFAULT, never a forced value.
           '';
         };
-        slotCount = mkOption {
-          type = types.nullOr types.ints.positive;
-          default = null;
-          example = 2;
+
+        device = mkOption (
+          {
+            type = devicePathType;
+            example = literalExpression ''"/dev/disk/by-uuid/f47ac10b-58cc-4372-a567-0e02b2c3d479"'';
+            description = ''
+              Which LUKS2 container this is, by a STABLE path -- `/dev/disk/by-id/…` (this physical
+              disk instance) or `/dev/disk/by-uuid/…` (this LUKS container's own UUID, follows the
+              ciphertext even onto a different physical disk). NEVER a bare `/dev/sdX` or
+              `/dev/nvme0n1pN` -- kernel enumeration order is not guaranteed stable across a reboot.
+              Opens at `/dev/mapper/${name}` (the attribute name IS the mapper name).
+
+              Required unless `fromDisk` names a `nixstorage.disks` entry -- see that option. There
+              is deliberately NO fallback default when neither is given: a LUKS volume nixluks does
+              not know how to reach is a configuration error to catch at build time, never a value
+              to guess at.
+            '';
+          }
+          // lib.optionalAttrs (resolvedDevice != null) {
+            default = resolvedDevice;
+            defaultText = literalExpression "nixstorage.disks.<fromDisk>.device, resolved via this volume's own fromDisk";
+          }
+        );
+        order = mkOption {
+          type = types.int;
+          example = 10;
           description = ''
-            Expected number of OCCUPIED key slots. Catches BOTH drift directions: a keyslot added
-            by hand (drift up -- an unaccounted-for way in) and a rotation that removed the old
-            slot without the new one ever landing (drift down -- fewer live copies of the master
-            key than intended, discovered by this check instead of during the next recovery).
-            `null`: don't check.
+            Where this volume sits in the SERIAL unlock chain, lowest first (ties broken by name).
+            Only ever changes which prompt comes first -- the first passphrase entered is cached in
+            the kernel keyring and opens every later volume in the chain silently, so put whichever
+            volume the operator is most likely to have the passphrase memorised for first. Every
+            volume needs its own value; two volumes sharing one is a build failure (see
+            checks/default.nix), not a silently-resolved tie.
           '';
         };
-        kdf = mkOption {
-          type = types.nullOr (types.enum [ "argon2id" "argon2i" "pbkdf2" ]);
+        role = mkOption {
+          type = types.nullOr types.str;
           default = null;
-          example = "argon2id";
+          example = "primary data pool";
           description = ''
-            Expected key-derivation function every OCCUPIED keyslot must use (LUKS2's own default
-            is `argon2id`). Catches a keyslot added by hand with a weaker KDF sitting alongside
-            the intended ones. `null`: don't check.
+            Free-text label for what this volume IS, for a human reading `nixluks-verify` output or
+            a rescue runbook -- nixluks never branches on this value, it only prints it back.
           '';
+        };
+        manageUnlock = mkOption {
+          type = types.bool;
+          default = true;
+          example = false;
+          description = ''
+            Whether nixluks OWNS this volume's unlock: its `/etc/crypttab` line and its
+            place in the serialised `systemd-cryptsetup@` ordering chain.
+
+            Set false to use nixluks for header backup and drift verification ONLY,
+            on a volume whose unlock some other module already owns.
+
+            THIS EXISTS BECAUSE THE ALTERNATIVE FAILS SILENTLY. `environment.etc` is a
+            mergeable `lines` type, so declaring a volume here that another module also
+            declares does NOT produce a build error -- it produces a crypttab with TWO
+            entries for the same mapper name, and two independent `after=` chains racing
+            to open one device. That is "two owners of one fact", and it is precisely
+            what a consolidation onto this module is supposed to eliminate rather than
+            introduce.
+
+            The concrete case: a host whose initrd already unlocks every member from one
+            passphrase (see the HOT MODE section) wants this module's
+            `nixluks-backup-headers` and `nixluks-verify` without a second unlock path.
+            Both of those tools only ever touch the raw `.device` path, never
+            `/dev/mapper/<name>`, so they work perfectly well with `manageUnlock = false`.
+
+            Renaming the mapper to dodge the collision instead is WORSE, not better: it
+            creates a genuinely separate dm-crypt mapping over the same physical device.
+          '';
+        };
+
+        initrdUnlock = {
+          enable = mkOption {
+            type = types.bool;
+            default = false;
+            example = true;
+            description = ''
+              Open THIS volume in the INITRD (stage 1, before switch-root) instead of -- or in
+              addition to being merely declared for -- the post-boot chain this file itself owns.
+              Read ONLY by `modules/initrd.nix`, a SEPARATE NixOS-only `nixosModule` (never part of
+              `systemManagerModules` -- system-manager has no `boot.initrd.*` surface at all, see
+              this file's own "ONE FILE, BOTH BACKENDS" header). Declaring the fact here, on the
+              volume itself, keeps ONE table of "which volumes exist and in what order" even though
+              two different files act on it -- the alternative (a second, independently-typed volume
+              list in modules/initrd.nix) is exactly the "two owners of one fact" class of bug
+              `manageUnlock`'s own doc names above.
+
+              REQUIRES `raiseMode = "preopened"` (asserted below): a volume this flag opens in the
+              initrd is, by the time stage-2 starts, already exactly the state `raiseMode =
+              "preopened"` describes -- `nixluks-storage.target` must never also try to raise the
+              post-boot `systemd-cryptsetup@` chain for it (at best a no-op, at worst -- per this
+              file's own HOT MODE section -- a second prompt for a passphrase already consumed once).
+
+              THE INCIDENT THIS CLOSES: nixnas's own `modules/store/location.nix` runs precisely
+              this mechanism today -- the identical serial-unlock-with-keyring-cache chain this file
+              already generalised for stage 2, run one stage earlier, for the volumes that must be
+              open before `/` and `/nix` even exist -- with NO extraction anywhere: not in this
+              file (which only ever covered stage 2), and not in nixboot (whose own `remoteUnlock`
+              guards a different secret entirely -- see the SCOPE note above). A host that is not
+              nixnas and needs the SAME thing (a hot store, a root-on-network-disk, any host whose
+              `/` or `/nix` is itself LUKS) had nowhere to get it before `modules/initrd.nix`.
+            '';
+          };
+
+          critical = mkOption {
+            type = types.bool;
+            default = false;
+            example = true;
+            description = ''
+              Only read when `initrdUnlock.enable = true`. Is this volume needed to reach
+              switch-root AT ALL (it backs `/` or `/nix`, or a device the initrd's own root/store
+              mount depends on)? true pins `x-systemd.device-timeout=0` -- an INFINITE wait for the
+              backing device job -- and a missing/failed unlock correctly STOPS the boot. false
+              (the default): `nofail` plus a FINITE wait (`initrdUnlock.timeoutSec`) -- a missing or
+              dead disk is skipped, never blocks the boot -- the data-member stance.
+
+              THE FIELD INCIDENT THIS PINS: nixnas's own `modules/boot/disk.nix` documents a real
+              lockout (2026-07-04) -- a slow-POST server plus an unanswered LUKS prompt hit
+              systemd's `DefaultDeviceTimeoutSec` (90s) on the BACKING DEVICE JOB (not the password
+              query, which already waits forever) and dropped into a locked emergency shell with no
+              root credential yet. `x-systemd.device-timeout=0` on the crypttab entry is the proven
+              fix; `nixnas.modules.store.location` applies it unconditionally to every boot-critical
+              member and never to a data member (which wants the OPPOSITE: fail fast past a
+              reasonable wait, never hang the boot on a disk that legitimately is not there).
+              Getting this backwards for even one volume reproduces one incident or the other --
+              hence a single explicit bool per volume, never a global default guessed at.
+            '';
+          };
+
+          timeoutSec = mkOption {
+            type = types.ints.unsigned;
+            default = 45;
+            example = 45;
+            description = ''
+              Only read when `initrdUnlock.enable = true` AND `initrdUnlock.critical = false`
+              (a critical member's wait is unconditionally INFINITE -- see `critical`'s own doc --
+              this value is never consulted for one). How many seconds the backing device job waits
+              before this NON-critical volume is skipped (`nofail`) rather than blocking the boot.
+              Default 45 matches nixnas's own hardcoded value (`modules/store/location.nix`: "45 s:
+              generous enough for cold-boot HDD/SMR enumeration + spin-up, still FINITE so a
+              genuinely dead/absent archive disk is skipped ... rather than hanging the boot
+              forever"), generalised into a per-volume option rather than restated as a second
+              constant that could drift from the first.
+            '';
+          };
+        };
+
+        headerBackup.destination = mkOption {
+          type = types.nullOr types.path;
+          default = null;
+          example = literalExpression ''"/mnt/vault/luksHeaderBackups/archive0.img"'';
+          description = ''
+            Where `nixluks-backup-headers` writes this volume's `cryptsetup luksHeaderBackup`
+            output. Contains the KDF-wrapped master key (not the passphrase, but with the
+            passphrase it opens everything -- see this module's own "HEADER BACKUPS ARE SENSITIVE"
+            header section) -- refused outright under `/tmp`, `/var/tmp`, or `/dev/shm`, and refused
+            again at runtime if the destination directory grants group/other access. `null`
+            (default): this volume's header is never backed up by this module. A vault (nixvault or
+            otherwise) mounted locally is exactly the right kind of destination -- see this file's
+            own "vs nixvault" SCOPE note: a vault is just another declared member of the unlock
+            chain, and its mountpoint is a perfectly good place for the OTHER volumes' header
+            backups to land.
+          '';
+        };
+        expect = {
+          cipher = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = "aes-xts-plain64";
+            description = ''
+              Expected cipher spec, exactly as `cryptsetup luksDump --dump-json-metadata` reports it
+              (segment 0's `encryption` field). Public metadata -- readable without a passphrase --
+              checked here only so `nixluks-verify` catches a live header that no longer matches what
+              was declared. `null`: don't check.
+            '';
+          };
+          slotCount = mkOption {
+            type = types.nullOr types.ints.positive;
+            default = null;
+            example = 2;
+            description = ''
+              Expected number of OCCUPIED key slots. Catches BOTH drift directions: a keyslot added
+              by hand (drift up -- an unaccounted-for way in) and a rotation that removed the old
+              slot without the new one ever landing (drift down -- fewer live copies of the master
+              key than intended, discovered by this check instead of during the next recovery).
+              `null`: don't check.
+            '';
+          };
+          kdf = mkOption {
+            type = types.nullOr (
+              types.enum [
+                "argon2id"
+                "argon2i"
+                "pbkdf2"
+              ]
+            );
+            default = null;
+            example = "argon2id";
+            description = ''
+              Expected key-derivation function every OCCUPIED keyslot must use (LUKS2's own default
+              is `argon2id`). Catches a keyslot added by hand with a weaker KDF sitting alongside
+              the intended ones. `null`: don't check.
+            '';
+          };
         };
       };
     };
-  };
 in
 {
   options.nixluks = {
@@ -681,7 +740,10 @@ in
     };
 
     raiseMode = mkOption {
-      type = types.enum [ "cold" "preopened" ];
+      type = types.enum [
+        "cold"
+        "preopened"
+      ];
       default = "cold";
       description = ''
         The unlock POLICY as a STANCE, never a credential -- how this host's declared volumes
@@ -817,83 +879,107 @@ in
   config = mkIf moduleActive (mkMerge [
     {
       assertions =
-        (map
-          (n: {
-            assertion = builtins.match "[a-zA-Z0-9_.-]+" n != null;
-            message = ''nixluks.volumes."${n}": the attribute name becomes a systemd unit instance and a /dev/mapper name -- letters, digits, `_`, `.`, `-` only, got "${n}".'';
-          })
-          volNames)
-        ++ (map
-          (n: {
-            assertion = !(isUnsafeBackupPath cfg.volumes.${n}.headerBackup.destination);
-            message = ''nixluks.volumes."${n}".headerBackup.destination = "${cfg.volumes.${n}.headerBackup.destination}" resolves under /tmp, /var/tmp, or /dev/shm -- all world-readable or world-writable by convention. A header backup contains the KDF-wrapped master key (see modules/nixluks.nix's own "HEADER BACKUPS ARE SENSITIVE" section); point this somewhere only its owner can read.'';
-          })
-          (lib.filter (n: cfg.volumes.${n}.headerBackup.destination != null) volNames))
-        ++ (let
-              # ONLY volumes this module actually orders. `order` exists to sequence the
-              # serial unlock chain so the kernel-keyring cache is always hit; a volume
-              # with manageUnlock = false contributes no chain edge at all, so its order
-              # is inert and collisions between such volumes are meaningless. Asserting
-              # over them anyway forces a host using nixluks purely for header backups --
-              # the exact case manageUnlock exists for -- to invent 16 distinct numbers
-              # that order nothing.
-              orderedNames = lib.filter (n: cfg.volumes.${n}.manageUnlock) volNames;
-              dup = lib.filter (n: lib.length (lib.filter (m: cfg.volumes.${m}.order == cfg.volumes.${n}.order) orderedNames) > 1) orderedNames;
-            in
-              optionals (dup != [ ]) [{
-                assertion = false;
-                message = ''nixluks.volumes: ${concatStringsSep ", " (map (n: "\"${n}\" (order ${toString cfg.volumes.${n}.order})") dup)} share an `order` value -- the serial unlock chain needs a single unambiguous sequence. Give each a distinct `order`.'';
-              }])
-        ++ (let
-              # `fromDisk` names an entry in a TABLE this module never controls -- a typo, a disk
-              # retired from `nixstorage.disks`, or nixstorage simply not being imported on this
-              # host must all be a clear, named failure, never a silent `null` quietly leaving
-              # `device` required-but-unset with no hint why. See `fromDisk`'s own description
-              # for the incident this whole lookup exists to close.
-              namesWithFromDisk = lib.filter (n: cfg.volumes.${n}.fromDisk != null) volNames;
-              missing = lib.filter (n: !(nsDisks ? ${cfg.volumes.${n}.fromDisk})) namesWithFromDisk;
-              knownDisks =
-                if nsDisks == { }
-                then "(none -- nixstorage.disks is empty or nixstorage was never imported on this host)"
-                else concatStringsSep ", " (attrNames nsDisks);
-            in
-              map
-                (n: {
-                  assertion = false;
-                  message = ''nixluks.volumes."${n}".fromDisk = "${cfg.volumes.${n}.fromDisk}" names an entry that does not exist in nixstorage.disks. Known disks: ${knownDisks}. Fix the name, or set volumes."${n}".device directly instead of using fromDisk.'';
-                })
-                missing)
-        ++ (let
-              # Read `.device` through `tryEval` here ONLY: a volume whose device is genuinely
-              # unresolved (unset, or `fromDisk` naming a table entry that doesn't exist) must not
-              # crash THIS check merely by being compared to itself. Building the merged
-              # `assertions` list forces every segment's own spine (including this one) before
-              # `checkAssertWarn` ever inspects a single `.assertion` field -- so an uncaught throw
-              # here would surface NixOS's generic "used but not defined" error and mask the much
-              # clearer `fromDisk`-not-found assertion just above it. A volume that fails to
-              # resolve a device is excluded from THIS comparison, not exempted from failing the
-              # build -- the fromDisk assertion (or, absent that, the plain "required option" error
-              # once the build proceeds past assertions) still catches it.
-              safeDevice = n:
-                let r = builtins.tryEval cfg.volumes.${n}.device;
-                in if r.success then r.value else null;
-              devDups = lib.filter
-                (n:
-                  let d = safeDevice n;
-                  in d != null && lib.length (lib.filter (m: safeDevice m == d) volNames) > 1)
-                volNames;
-            in
-              optionals (devDups != [ ]) [{
-                assertion = false;
-                message = ''nixluks.volumes: ${concatStringsSep ", " (map (n: "\"${n}\"") devDups)} declare the SAME device -- each volume must name a distinct LUKS container.'';
-              }])
-        ++ (let
-              initrdNames = lib.filter (n: cfg.volumes.${n}.initrdUnlock.enable) volNames;
-            in
-              optionals (initrdNames != [ ] && cfg.raiseMode != "preopened") [{
-                assertion = false;
-                message = ''nixluks.volumes: ${concatStringsSep ", " (map (n: "\"${n}\"") initrdNames)} set initrdUnlock.enable = true (opened by modules/initrd.nix, in the initrd) but nixluks.raiseMode = "${cfg.raiseMode}", not "preopened". A volume already open by the time stage-2 starts must never also have this file's own post-boot nixluks-storage.target try to raise the systemd-cryptsetup@ chain for it -- at best a no-op, at worst (see this file's own HOT MODE section) a second prompt for a passphrase already consumed once. Set nixluks.raiseMode = "preopened".'';
-              }]);
+        (map (n: {
+          assertion = builtins.match "[a-zA-Z0-9_.-]+" n != null;
+          message = ''nixluks.volumes."${n}": the attribute name becomes a systemd unit instance and a /dev/mapper name -- letters, digits, `_`, `.`, `-` only, got "${n}".'';
+        }) volNames)
+        ++ (map (n: {
+          assertion = !(isUnsafeBackupPath cfg.volumes.${n}.headerBackup.destination);
+          message = ''nixluks.volumes."${n}".headerBackup.destination = "${
+            cfg.volumes.${n}.headerBackup.destination
+          }" resolves under /tmp, /var/tmp, or /dev/shm -- all world-readable or world-writable by convention. A header backup contains the KDF-wrapped master key (see modules/nixluks.nix's own "HEADER BACKUPS ARE SENSITIVE" section); point this somewhere only its owner can read.'';
+        }) (lib.filter (n: cfg.volumes.${n}.headerBackup.destination != null) volNames))
+        ++ (
+          let
+            # ONLY volumes this module actually orders. `order` exists to sequence the
+            # serial unlock chain so the kernel-keyring cache is always hit; a volume
+            # with manageUnlock = false contributes no chain edge at all, so its order
+            # is inert and collisions between such volumes are meaningless. Asserting
+            # over them anyway forces a host using nixluks purely for header backups --
+            # the exact case manageUnlock exists for -- to invent 16 distinct numbers
+            # that order nothing.
+            orderedNames = lib.filter (n: cfg.volumes.${n}.manageUnlock) volNames;
+            dup = lib.filter (
+              n: lib.length (lib.filter (m: cfg.volumes.${m}.order == cfg.volumes.${n}.order) orderedNames) > 1
+            ) orderedNames;
+          in
+          optionals (dup != [ ]) [
+            {
+              assertion = false;
+              message = "nixluks.volumes: ${
+                concatStringsSep ", " (map (n: "\"${n}\" (order ${toString cfg.volumes.${n}.order})") dup)
+              } share an `order` value -- the serial unlock chain needs a single unambiguous sequence. Give each a distinct `order`.";
+            }
+          ]
+        )
+        ++ (
+          let
+            # `fromDisk` names an entry in a TABLE this module never controls -- a typo, a disk
+            # retired from `nixstorage.disks`, or nixstorage simply not being imported on this
+            # host must all be a clear, named failure, never a silent `null` quietly leaving
+            # `device` required-but-unset with no hint why. See `fromDisk`'s own description
+            # for the incident this whole lookup exists to close.
+            namesWithFromDisk = lib.filter (n: cfg.volumes.${n}.fromDisk != null) volNames;
+            missing = lib.filter (n: !(nsDisks ? ${cfg.volumes.${n}.fromDisk})) namesWithFromDisk;
+            knownDisks =
+              if nsDisks == { } then
+                "(none -- nixstorage.disks is empty or nixstorage was never imported on this host)"
+              else
+                concatStringsSep ", " (attrNames nsDisks);
+          in
+          map (n: {
+            assertion = false;
+            message = ''nixluks.volumes."${n}".fromDisk = "${cfg.volumes.${n}.fromDisk}" names an entry that does not exist in nixstorage.disks. Known disks: ${knownDisks}. Fix the name, or set volumes."${n}".device directly instead of using fromDisk.'';
+          }) missing
+        )
+        ++ (
+          let
+            # Read `.device` through `tryEval` here ONLY: a volume whose device is genuinely
+            # unresolved (unset, or `fromDisk` naming a table entry that doesn't exist) must not
+            # crash THIS check merely by being compared to itself. Building the merged
+            # `assertions` list forces every segment's own spine (including this one) before
+            # `checkAssertWarn` ever inspects a single `.assertion` field -- so an uncaught throw
+            # here would surface NixOS's generic "used but not defined" error and mask the much
+            # clearer `fromDisk`-not-found assertion just above it. A volume that fails to
+            # resolve a device is excluded from THIS comparison, not exempted from failing the
+            # build -- the fromDisk assertion (or, absent that, the plain "required option" error
+            # once the build proceeds past assertions) still catches it.
+            safeDevice =
+              n:
+              let
+                r = builtins.tryEval cfg.volumes.${n}.device;
+              in
+              if r.success then r.value else null;
+            devDups = lib.filter (
+              n:
+              let
+                d = safeDevice n;
+              in
+              d != null && lib.length (lib.filter (m: safeDevice m == d) volNames) > 1
+            ) volNames;
+          in
+          optionals (devDups != [ ]) [
+            {
+              assertion = false;
+              message = "nixluks.volumes: ${
+                concatStringsSep ", " (map (n: "\"${n}\"") devDups)
+              } declare the SAME device -- each volume must name a distinct LUKS container.";
+            }
+          ]
+        )
+        ++ (
+          let
+            initrdNames = lib.filter (n: cfg.volumes.${n}.initrdUnlock.enable) volNames;
+          in
+          optionals (initrdNames != [ ] && cfg.raiseMode != "preopened") [
+            {
+              assertion = false;
+              message = ''nixluks.volumes: ${
+                concatStringsSep ", " (map (n: "\"${n}\"") initrdNames)
+              } set initrdUnlock.enable = true (opened by modules/initrd.nix, in the initrd) but nixluks.raiseMode = "${cfg.raiseMode}", not "preopened". A volume already open by the time stage-2 starts must never also have this file's own post-boot nixluks-storage.target try to raise the systemd-cryptsetup@ chain for it -- at best a no-op, at worst (see this file's own HOT MODE section) a second prompt for a passphrase already consumed once. Set nixluks.raiseMode = "preopened".'';
+            }
+          ]
+        );
 
       # /etc/crypttab IS CLAIMED ONLY WHEN THIS MODULE ACTUALLY OWNS AN UNLOCK -- i.e. when at
       # least one volume has `manageUnlock = true`. A host that declares its volumes purely so
@@ -917,44 +1003,51 @@ in
       environment.etc = optionalAttrs (managedNames != [ ]) {
         "crypttab".text = crypttab + "\n";
       };
-      environment.systemPackages = [ nixluks-unlock ]
-        ++ optional (backupNames != [ ]) nixluks-backup-headers
-        ++ optional cfg.verify.enable nixluks-verify
-        # TOOLING ONLY -- never an enrollment. See tpm2.installTooling's own description: this
-        # puts `tpm2_*` on PATH so an operator can READ the machine's TPM/PCR state, and nothing
-        # in this module ever calls `systemd-cryptenroll` or touches a key slot.
-        ++ optional cfg.tpm2.installTooling pkgs.tpm2-tools;
+      environment.systemPackages = [
+        nixluks-unlock
+      ]
+      ++ optional (backupNames != [ ]) nixluks-backup-headers
+      ++ optional cfg.verify.enable nixluks-verify
+      # TOOLING ONLY -- never an enrollment. See tpm2.installTooling's own description: this
+      # puts `tpm2_*` on PATH so an operator can READ the machine's TPM/PCR state, and nothing
+      # in this module ever calls `systemd-cryptenroll` or touches a key slot.
+      ++ optional cfg.tpm2.installTooling pkgs.tpm2-tools;
 
       # Serialise the unlocks so the keyring cache is always HIT: the first volume in `order`
       # prompts, every later one finds the cached passphrase and opens silently. This dependency
       # chain exists unconditionally (harmless in `preopened` mode -- see below, nothing ever
       # starts these units there); only the TARGET's own dependency on the chain is conditional.
-      systemd.services = listToAttrs (imap0
-        (i: n: nameValuePair "systemd-cryptsetup@${n}" {
-          overrideStrategy = "asDropin";
-          after = optional (i > 0) (unlockUnitName (lib.elemAt managedNames (i - 1)));
-        })
-        managedNames)
-      // lib.optionalAttrs (cfg.headerBackup.schedule != null && backupNames != [ ]) {
-        nixluks-backup-headers = {
-          description = "nixluks: back up the LUKS header of every volume declaring a destination";
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = "${nixluks-backup-headers}/bin/nixluks-backup-headers";
+      systemd.services =
+        listToAttrs (
+          imap0 (
+            i: n:
+            nameValuePair "systemd-cryptsetup@${n}" {
+              overrideStrategy = "asDropin";
+              after = optional (i > 0) (unlockUnitName (lib.elemAt managedNames (i - 1)));
+            }
+          ) managedNames
+        )
+        // lib.optionalAttrs (cfg.headerBackup.schedule != null && backupNames != [ ]) {
+          nixluks-backup-headers = {
+            description = "nixluks: back up the LUKS header of every volume declaring a destination";
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${nixluks-backup-headers}/bin/nixluks-backup-headers";
+            };
           };
         };
-      };
 
       # Automatic header backup. Needs no passphrase (luksHeaderBackup reads the raw
       # header), so unlike anything that OPENS a container this is safe on a timer.
       systemd.timers.nixluks-backup-headers =
-        mkIf (cfg.headerBackup.schedule != null && backupNames != [ ]) {
-          wantedBy = [ "timers.target" ];
-          timerConfig = {
-            OnCalendar = cfg.headerBackup.schedule;
-            Persistent = true;
+        mkIf (cfg.headerBackup.schedule != null && backupNames != [ ])
+          {
+            wantedBy = [ "timers.target" ];
+            timerConfig = {
+              OnCalendar = cfg.headerBackup.schedule;
+              Persistent = true;
+            };
           };
-        };
 
       # The one switch: "cold" pulls in the cryptsetup chain and stays inert until
       # `nixluks-unlock` starts it; "preopened" auto-raises at boot and depends on NOTHING (the
