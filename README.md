@@ -217,6 +217,14 @@ manual heavy job) and runs it with `.ci/run-cached.sh`.
 | `docs/index.md` | Design walkthrough of the serial chain, ordering, ask-password protocol, and verification. |
 | `.ci/ccid.toml`, `.ci/run-cached.sh` | CI check selection and runner. |
 
+## Design direction
+
+Design decisions for the system this repository is part of. Items under "Planned" are not built yet.
+
+Planned:
+
+- Disk encryption is handled by nixluks and nixvault.
+
 ## Licence
 
 Outbound licence is `MIT OR Apache-2.0`. See `LICENSE-MIT` and `LICENSE-APACHE`; every source file carries `SPDX-License-Identifier: MIT OR Apache-2.0`.
