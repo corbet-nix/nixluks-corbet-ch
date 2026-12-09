@@ -1,228 +1,115 @@
 # nixluks
 
-**Declare which LUKS2 volumes a host unlocks post-boot, in what order, with
-header-backup orchestration and drift verification wired to the same
-declaration — one passphrase prompt for the whole set, and a passphrase this
-module never once holds.**
+nixluks declares which LUKS2 volumes a Linux host opens after boot, in what
+order, and provides matching header-backup and drift-verification tooling.
+It is a NixOS module and a system-manager module built from the same file. It
+does not create, format, modify, or erase volumes, and it never handles a
+passphrase itself.
 
-## What nixluks is
+## What it does
 
-Every host with more than one encrypted volume ends up hand-rolling the same
-three things: a `crypttab` (or worse, a shell script) that opens them in the
-right order so systemd's own kernel-keyring cache actually gets to reuse one
-passphrase across all of them; a `cryptsetup luksHeaderBackup` nobody
-remembers to run again after a key rotation; and no way to notice that a
-keyslot got added by hand, or that a rotation only half-happened, until a
-recovery is already underway. nixluks is the declared, generalised version of
-the first of these three things — a mechanism previously carried in the sibling
-[nixnas](https://github.com/corbet-nix/nixnas) project's own
-appliance-specific storage-unlock code — plus the two that never existed
-anywhere before this repo.
+The module renders `/etc/crypttab` entries and a serial `after=` chain over
+systemd's own `systemd-cryptsetup@<name>.service` units. The chain fixes the
+order in which volumes are opened, so the first passphrase entered is cached
+in the kernel keyring and later volumes in the set open from that cache. The
+ordering is the only mechanism the module adds; the password cache is
+systemd's.
 
-**The mechanism, in one sentence**: each declared volume opens SERIALLY via
-`systemd-cryptsetup@<name>.service` (systemd's own crypttab-generator units,
-in a fixed order this module declares — `volumes.<name>.order` — never left
-to Nix's own non-deterministic attribute order); the FIRST passphrase entered
-is cached in the kernel keyring and opens every later volume silently — one
-prompt for the whole set. This is systemd's own password cache, not anything
-this module implements; the chain exists only to guarantee the order is
-fixed and repeatable, which is what keeps the cache reliably warm.
-Serialisation is load-bearing — parallel opens would each prompt
-independently — so this module never parallelises the chain.
+Declared metadata is non-secret: which device is a LUKS2 volume (by
+`/dev/disk/by-id`, `/dev/disk/by-uuid`, or `/dev/disk/by-partlabel`), the
+mapper name, the unlock order, the unlock stance (`raiseMode`), optional
+header-backup destinations, and the expected public header shape that
+`cryptsetup luksDump` reports without a passphrase.
 
-## The security model
+The module exports three tools: `nixluks-unlock` raises the storage target
+and surfaces pending passphrase prompts; `nixluks-backup-headers` copies each
+declared volume's header to its declared destination; `nixluks-verify`
+compares live header metadata against the declaration.
 
-**This module never touches key material. It cannot leak a passphrase
-because it never has one.** The passphrase exists in exactly three places,
-ever: the operator's head; the LUKS header on disk, as a KDF-wrapped master
-key; and the kernel keyring, transiently, for the duration of the unlock
-chain. It is NEVER the Nix store, NEVER a rendered config, NEVER committed to
-git, NEVER a keyfile, and NEVER an environment variable.
+This repository generalises the serial-unlock-with-keyring-cache mechanism
+from the sibling `nixnas` project. It is one of a family of `nix*` repositories
+that each own one concern of a NixOS fleet.
 
-What IS declared is deliberately all non-secret, public metadata about the
-ciphertext: which devices are LUKS2 (by UUID or by-id — never a bare
-`/dev/sdX`, kernel enumeration order is not stable), the mapper name each
-opens as, the unlock ORDER, the unlock POLICY as a stance rather than a
-credential (`raiseMode` — see "Hot mode" below), header-backup DESTINATIONS,
-and the EXPECTED header shape (slot count, cipher, KDF) — public metadata
-`cryptsetup luksDump` already reports without a passphrase, checked here only
-so a live drift from the declaration is caught.
+## Options
 
-**The safety invariant**: nixluks only OPENS declared volumes and READS BACK
-their headers. It never creates, `luksFormat`s, or destroys a device. This is
-not just a comment to trust — `checks/default.nix`'s own
-`structurally-safe` test reads the module's actual source text and fails the
-build if a destructive/creating cryptsetup or filesystem call (`luksFormat`,
-`luksAddKey`, `wipefs`, `mkfs.`, …) ever appears in its real code, comments
-and option prose excluded.
+### Module options
 
-This is the **current implementation boundary**, not an invitation for a
-neighbouring repo to own the missing crypto lifecycle. If helpers for volume
-creation, enrollment, rotation or re-encryption are added later, they belong
-in nixluks behind explicit human/destruction gates. They do not belong in
-nixvault, nixrescue, a device-class module, or a delivery engine. Today those
-mutations are intentionally unimplemented here.
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixluks.enable` | bool | `false` | Enable the module. |
+| `nixluks.volumes` | attribute set of submodules | `{ }` | Volumes this host knows about, keyed by mapper name. |
+| `nixluks.raiseMode` | enum `"cold"` or `"preopened"` | `"cold"` | Whether declared volumes start locked and are raised on demand, or are already open when stage 2 starts. |
+| `nixluks.headerBackup.schedule` | null or string | `null` | systemd `OnCalendar=` cadence for running `nixluks-backup-headers`; `null` disables the timer. |
+| `nixluks.verify.enable` | bool | `true` | Install and run `nixluks-verify` (boot-time service and CLI tool). |
+| `nixluks.tpm2.installTooling` | bool | `false` | Put `tpm2-tools` on `PATH`. Installs tooling only and enrolls nothing. |
+| `nixluks.archPackages` | list of strings, read-only | `[ ]`, or `[ "cryptsetup" ]` (plus `"tpm2-tools"` when `tpm2.installTooling` is set) when the module is active | Pacman package names an Arch host must install itself. |
+| `nixluks.aurPackages` | list of strings, read-only | `[ ]` | AUR package names an Arch host must install itself; always empty. |
 
-**Enrollment is on the far side of that line too.** `systemd-cryptenroll` —
-TPM2, FIDO2, recovery keys, any of it — WRITES a key slot, which is the same
-class of act as `luksAddKey`: an enrollment that happens because a config file
-changed is one nobody was standing at the machine to authorise, and reverting
-the config does not undo it. `cryptenroll`, `luksChangeKey`, `luksConvertKey`
-and `reencrypt` are in the same source-text check. See "TPM2: tooling, never
-enrollment" below for the option that installs the userland and still enrolls
-nothing.
+### Per-volume options
 
-**Header backups are sensitive.** A LUKS header backup is not the
-passphrase, but it IS the KDF-wrapped master key plus every keyslot — with
-the passphrase, it opens the volume exactly as completely as the original
-would. `headerBackup.destination` refuses to build if it resolves under
-`/tmp`, `/var/tmp`, or `/dev/shm`, and `nixluks-backup-headers` itself
-refuses at runtime, before writing a single byte, if the destination
-directory grants group/other access.
+Set under `nixluks.volumes.<name>`. The attribute name is the mapper name
+(`/dev/mapper/<name>`).
 
-## Hot mode
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixluks.volumes.<name>.fromDisk` | null or string | `null` | Name of a `nixstorage.disks` entry whose `device` supplies the default for `device`. |
+| `nixluks.volumes.<name>.device` | string matching `/dev/disk/by-(id|uuid|partlabel)/.+` | none; required unless resolved through `fromDisk` | The LUKS2 container. |
+| `nixluks.volumes.<name>.order` | integer | none; required | Position in the serial unlock chain, lowest first. Ties are broken by volume name. |
+| `nixluks.volumes.<name>.role` | null or string | `null` | Free-text label printed by `nixluks-verify`; never used in logic. |
+| `nixluks.volumes.<name>.manageUnlock` | bool | `true` | Whether the module writes this volume's crypttab line and puts it in the unlock chain. Set `false` for header backup and verification only. |
+| `nixluks.volumes.<name>.initrdUnlock.enable` | bool | `false` | Open this volume in the initrd via `nixosModules.initrd`. Requires `nixluks.raiseMode = "preopened"`. |
+| `nixluks.volumes.<name>.initrdUnlock.critical` | bool | `false` | When the volume is initrd-unlocked, wait indefinitely for the backing device (`x-systemd.device-timeout=0`) instead of using a finite timeout. |
+| `nixluks.volumes.<name>.initrdUnlock.timeoutSec` | unsigned integer | `45` | Finite device wait, in seconds, for a non-critical initrd-unlocked volume. |
+| `nixluks.volumes.<name>.headerBackup.destination` | null or path | `null` | Where `nixluks-backup-headers` writes this volume's header backup; `null` disables backup for the volume. |
 
-The case a hub-class host needs and a rescue image does not:
-`raiseMode = "preopened"` means every declared volume is ALREADY open by the
-time stage-2 starts — either this repo's own `modules/initrd.nix` opened it
-one stage earlier (`volumes.<name>.initrdUnlock.enable`; see "Boundaries"
-below), or something else did (an operator's earlier manual `cryptsetup
-open`). In that mode `nixluks-storage.target` auto-raises at boot but
-depends on NOTHING — re-running an open against an already-open mapper is at
-best a no-op and at worst a second prompt for a passphrase already consumed.
-The default, `raiseMode = "cold"`, is the opposite: every volume is
-genuinely locked when stage-2 starts, and `nixluks-unlock` raises the target
-on demand.
+### Expected header shape
 
-## Boundaries — one knob, one owner
+Set under `nixluks.volumes.<name>.expect`. Each field is optional; `null`
+means the check is skipped.
 
-- **vs [nixboot](https://github.com/corbet-nix/nixboot-corbet-ch)**:
-  nixboot's own `remoteUnlock` guards a DIFFERENT secret over a DIFFERENT
-  channel — the TPM2-sealed initrd-SSH host key that lets an operator type a
-  passphrase in remotely. It never declares, opens, or times out a LUKS
-  member (nixboot has no member list to attach that to). Actually OPENING a
-  declared volume in the initrd, one stage before switch-root, is
-  `modules/initrd.nix` — a separate NixOS-only module this flake also
-  exports (`volumes.<name>.initrdUnlock.{enable,critical,timeoutSec}`);
-  system-manager has no `boot.initrd.*` surface at all, so it can never
-  carry this (see "Two backends, one file" below). A volume that module
-  already opened is declared here with `raiseMode = "preopened"`, never
-  re-opened by the post-boot chain.
-- **vs nixstorage**: nixstorage declares the medium's geometry — partitions,
-  sizes, which region plays which role. nixluks declares the CRYPTO LAYER on
-  a region nixstorage already named. Geometry → crypto → filesystem, three
-  separate declarations, never one module doing all three.
-- **vs [nixvault](https://github.com/corbet-nix/nixvault-corbet-ch)**:
-  nixvault owns what goes INSIDE a vault, and how its contents are staged and
-  committed. Nixluks owns the crypto lifecycle boundary: currently the
-  declaration, unlock, header backup and verification, and exclusively any
-  future human-gated create/keyslot operations. A vault is not a special case
-  this module needs to know about; it is another declared volume. A mounted vault is also
-  exactly the kind of place `headerBackup.destination` belongs: private,
-  already encrypted, already part of the same recovery story.
-- **vs [nixrescue](https://github.com/corbet-nix/nixrescue-corbet-ch)**:
-  nixrescue owns the rescue operating system, repair-tool selection and rescue
-  artifact content. A rescue configuration may compose nixluks to inspect or
-  unlock a declared volume, but it must not grow a second LUKS formatter,
-  keyslot manager or unlock policy. Rescue is a consumer of the crypto
-  mechanism, never its owner.
-- **vs nixdeploy**: nixdeploy may deliver the primary or nixrescue role that
-  contains these tools. It does not create, key or unlock storage as part of
-  artifact delivery, and a successful deployment is not evidence that an
-  encrypted volume was opened or verified.
+| Option | Type | Default | Purpose |
+|---|---|---|---|
+| `nixluks.volumes.<name>.expect.cipher` | null or string | `null` | Expected cipher spec reported by `cryptsetup luksDump --dump-json-metadata`. |
+| `nixluks.volumes.<name>.expect.slotCount` | null or positive integer | `null` | Expected number of occupied keyslots. |
+| `nixluks.volumes.<name>.expect.kdf` | null or enum `"argon2id"`, `"argon2i"`, `"pbkdf2"` | `null` | Expected KDF used by every occupied keyslot. |
 
-## Two backends, one file
+### Build-time assertions
 
-`nixosModules.default` and `systemManagerModules.default` are the same file
-(`modules/nixluks.nix`), unchanged — nixluks only ever touches option surface
-system-manager supports identically to NixOS (`environment.etc`,
-`systemd.services`/`systemd.targets` including `overrideStrategy =
-"asDropin"`, `assertions`/`warnings`, `environment.systemPackages`),
-confirmed by reading system-manager's own module source rather than assumed.
-This ONE file never needed `boot.*` or `users.*` — every `nixluks-*` tool
-runs as whoever invokes it. Actually opening a volume in the initrd
-(`volumes.<name>.initrdUnlock.*`, see "Boundaries" above) is a separate file,
-`modules/initrd.nix` — a NixOS-only `nixosModule` never exported as a
-`systemManagerModule`, because system-manager has no `boot.initrd.*` surface
-at all. See `modules/nixluks.nix`'s own "ONE FILE, BOTH BACKENDS" header for
-the full accounting, and `checks/default.nix`'s backend-parity tests for the
-CI proof that both backends actually agree.
-
-```nix
-# On a foreign (non-NixOS) host applying its config via system-manager:
-imports = [ inputs.nixluks.systemManagerModules.default ];
-```
-
-Two things genuinely differ on that backend, and nixluks handles both explicitly
-rather than pretending the file is backend-blind:
-
-**The host's own `cryptsetup`.** The crypttab nixluks writes is not read by
-anything in the Nix store — it is read by the HOST's
-`systemd-cryptsetup-generator`, and the units it generates run the host's own
-`/usr/bin/systemd-cryptsetup`. On NixOS that arrives with the system's systemd
-and nothing has to ask for it; on Arch it is an ordinary package that can be
-absent, or present only as some other package's undeclared dependency — which is
-not a declaration. So nixluks **publishes** the names it needs and the consumer
-**connects** them to whatever installer that host uses:
-
-```nix
-nixarch.packages.pacman = config.nixluks.archPackages; # ⇒ [ "cryptsetup" ]
-nixarch.packages.aur    = config.nixluks.aurPackages;  # ⇒ [ ] (nothing here lives in the AUR)
-```
-
-Nothing in this flake references any reconciler; both lists are plain strings,
-and both are empty on a host where nixluks is off or declares no volume.
-
-**`/etc/crypttab` is claimed only when nixluks actually owns an unlock** — i.e.
-when at least one volume has `manageUnlock = true`. A host that declares its
-volumes purely so their headers get backed up and their live shape verified
-writes no crypttab at all. An empty one is a no-op on NixOS, but on a foreign
-host `/etc/crypttab` is a real, pre-existing, distro-owned file that may already
-carry that machine's root and swap unlock lines, and `environment.etc` replaces
-a file wholesale rather than appending to it.
-
-## TPM2: tooling, never enrollment
-
-```nix
-nixluks.tpm2.installTooling = true; # tpm2-tools on PATH. Enrolls NOTHING.
-```
-
-Deciding to TPM-seal a volume is a deliberate act performed by hand, at a
-keyboard, against a specific device — and it needs `tpm2_getcap` /
-`tpm2_pcrread` available *first*, to read what the machine's TPM and PCR state
-actually are before anything is sealed to them. This option makes that tooling
-available and does nothing else: no key slot is added, removed, changed or read,
-and `systemd-cryptenroll` is never invoked.
-
-That is not a promise this README makes — `cryptenroll`, `luksChangeKey`,
-`luksConvertKey` and `reencrypt` sit in the same source-text check as
-`luksFormat` and `luksAddKey` (see "The security model" above), and a further
-test asserts that turning this option on changes the package set and *nothing*
-else: byte-identical rendered unit commands, byte-identical crypttab.
+The module fails evaluation when a volume name contains characters outside
+letters, digits, `_`, `.`, and `-`; when a header-backup destination resolves
+under `/tmp`, `/var/tmp`, or `/dev/shm`; when two unlock-managed volumes share
+an `order` value; when two volumes name the same resolved device; when
+`fromDisk` names an entry absent from `nixstorage.disks`; or when a volume
+sets `initrdUnlock.enable = true` while `raiseMode` is not `"preopened"`.
 
 ## Usage
+
+The flake exposes `nixosModules.default` (alias `nixosModules.nixluks`),
+`nixosModules.initrd` (NixOS only), `systemManagerModules.default` (alias
+`systemManagerModules.nixluks`), `lib.devicePathType`, `checks`, and
+`formatter`. It has no `packages` output.
 
 ```nix
 {
   inputs.nixluks.url = "github:corbet-nix/nixluks-corbet-ch";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs = { self, nixpkgs, nixluks, ... }: {
-    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+    nixosConfigurations.host-a = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       modules = [
         nixluks.nixosModules.default
-
         {
           nixluks = {
             enable = true;
-            raiseMode = "cold"; # or "preopened" -- see "Hot mode" above
+            raiseMode = "cold";
 
             volumes = {
               archive0 = {
-                device = "/dev/disk/by-id/ata-…"; # this exact disk, never /dev/sdX
-                order = 1; # opens first; its passphrase primes the keyring cache
-                role = "primary data pool";
-                headerBackup.destination = "/mnt/vault/luksHeaderBackups/archive0.img";
+                device = "/dev/disk/by-uuid/00000000-0000-0000-0000-000000000000";
+                order = 1;
+                role = "archive";
+                headerBackup.destination = "/mnt/vault/luks-header-backups/archive0.img";
                 expect = {
                   cipher = "aes-xts-plain64";
                   slotCount = 1;
@@ -230,8 +117,8 @@ else: byte-identical rendered unit commands, byte-identical crypttab.
                 };
               };
               archive1 = {
-                device = "/dev/disk/by-uuid/…"; # or the LUKS container's own UUID
-                order = 2; # opens silently, from the cached passphrase above
+                device = "/dev/disk/by-id/ata-EXAMPLE";
+                order = 2;
               };
             };
           };
@@ -242,69 +129,93 @@ else: byte-identical rendered unit commands, byte-identical crypttab.
 }
 ```
 
-Then, on that host:
-
-```console
-$ sudo nixluks-unlock            # one passphrase, every declared volume opens
-$ sudo nixluks-backup-headers    # copies each declared header to its destination
-$ sudo nixluks-verify            # compares live headers against the declaration
-```
-
-Downstream mounts are native NixOS/system-manager, not this module's job —
-gate a `fileSystems` entry on the same target nixnas's own precedent already
-documents:
+On a non-NixOS host managed by system-manager, import the same module through
+the system-manager output:
 
 ```nix
-fileSystems."/data" = {
-  device = "/dev/mapper/archive0";
-  options = [ "noauto" "x-systemd.wanted-by=nixluks-storage.target" ];
-};
+imports = [ inputs.nixluks.systemManagerModules.default ];
 ```
 
-## Status
+To open selected volumes in the initrd instead, also import
+`nixluks.nixosModules.initrd`, enable the per-volume flag, and set the host
+stance accordingly:
 
-The current unlock/header-management module and its three tools are complete, exported for both NixOS and
-system-manager, and covered by eval-time tests (including backend parity, a
-mechanical check that the module's own code contains no destructive/creating
-cryptsetup or enrolling call, and a check that `/etc/crypttab` is claimed only
-when nixluks actually owns an unlock) plus a real `pkgs.testers.nixosTest`
-runtime harness (`checks/lifecycle-vm-test.nix`) that opens two real LUKS2
-volumes from one passphrase prompt, proves the second opens from the kernel
-keyring cache with no second prompt, proves a wrong passphrase fails cleanly,
-proves `nixluks-verify` catches a hand-added keyslot with a different KDF,
-and proves a header backup is a real, independently readable LUKS2 header.
-Volume creation, keyslot enrollment/rotation and re-encryption are not
-implemented; the ownership rule above reserves that domain for nixluks rather
-than implying it has already shipped.
+```nix
+modules = [
+  nixluks.nixosModules.default
+  nixluks.nixosModules.initrd
+  {
+    nixluks.raiseMode = "preopened";
+    nixluks.volumes.root.initrdUnlock = {
+      enable = true;
+      critical = true;
+    };
+  }
+];
+```
+
+## Tools and units
+
+| Output | Installed when | Purpose |
+|---|---|---|
+| `nixluks-unlock` | Any volume is declared | Starts `nixluks-storage.target` and services pending passphrase prompts on the terminal. |
+| `nixluks-backup-headers` | At least one volume declares `headerBackup.destination` | Writes `cryptsetup luksHeaderBackup` output for each such volume to its destination. |
+| `nixluks-verify` | `nixluks.verify.enable = true` (default) | Reads live header metadata and compares it with `expect.*`. |
+
+The module renders `systemd-cryptsetup@<name>` drop-ins with the serial
+`after=` chain, a `nixluks-storage.target`, a `nixluks-verify` oneshot
+service (when verification is enabled), and `nixluks-backup-headers` service
+and timer units when `headerBackup.schedule` is set and at least one
+destination exists.
+
+On the system-manager backend, `nixluks.archPackages` publishes pacman names
+for the host's own package manager; the module only publishes the list and
+does not install it. `/etc/crypttab` is written only when at least one volume
+has `manageUnlock = true`.
+
+## Integration with sibling repositories
+
+Flake inputs:
+
+| Input | Used for |
+|---|---|
+| `nixpkgs` | Checks, library, and package definitions. The module takes `pkgs` from the consuming evaluation. |
+| `system-manager` | Backend-parity evaluation checks. The exported module does not reference it. |
+
+`nixnas` lists this repository as an input. The module reads a sibling
+`nixstorage.disks` table defensively through `config.nixstorage.disks or { }`
+to resolve `fromDisk`, but nixluks does not import nixstorage and has no
+build-time dependency on it. Related family repositories include `nixnas`,
+`nixvault`, `nixfs`, `nixboot`, `nixrescue`, and `nixdeploy`, each owning a
+different concern; nixluks remains usable without any of them.
+
+## Checks and tests
+
+`checks.<system>` contains three outputs:
+
+| Check | Kind | What it verifies |
+|---|---|---|
+| `eval-tests` | Eval-time | Option failures (`device`, `order`, duplicate order, duplicate device, unsafe backup destination, bad volume name, unknown `fromDisk`), declared-order chaining, crypttab content, `raiseMode` behaviour, tool installation, `verify.enable`, `archPackages`/`aurPackages`, TPM tooling adding no unit or command, `/etc/crypttab` claimed only when an unlock is managed, backend parity between NixOS and system-manager, and the absence of destructive or enrolling calls in the module's code. |
+| `initrd-eval-tests` | Eval-time | `initrdUnlock` option rendering, the `raiseMode = "preopened"` requirement, critical versus non-critical timeout options, exclusion of volumes that did not opt in, and ordering identical to the post-boot chain. |
+| `lifecycle-vm-test` | Runtime (`pkgs.testers.nixosTest`) | Opens two loopback-backed LUKS2 volumes with one passphrase prompt, checks the keyring cache serves the second, checks a wrong passphrase fails cleanly, checks `nixluks-verify` detects a hand-added keyslot with a different KDF, and checks a header backup is a valid, readable LUKS2 header. Also checks that one wrongly permissioned backup destination does not block backups for other volumes. |
+
+The checks are wired into `nix flake check`. CI selects a check set from
+`.ci/ccid.toml` (`native` and `list` for the verify job; `all-systems` for the
+manual heavy job) and runs it with `.ci/run-cached.sh`.
 
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
-| `flake.nix` | Flake entry point: `nixosModules.default` / `systemManagerModules.default` (the same file, both backends), the separately-exported `nixosModules.initrd`, and `lib.devicePathType`. |
-| `modules/nixluks.nix` | The module: options, assertions, the serial unlock chain, and the three tools. |
-| `modules/initrd.nix` | NixOS-only `nixosModule` (never a `systemManagerModule`): opens `volumes.<name>.initrdUnlock`-enabled volumes IN THE INITRD, one stage before switch-root. |
-| `lib/device-path.nix` | The by-id/by-uuid device type, exposed so a consumer can validate a device string without a full eval. |
-| `checks/` | Eval-time tests (including backend parity and the structurally-safe check) plus the real `pkgs.testers.nixosTest` lifecycle harness, all wired into `nix flake check`. |
-| `docs/index.md` | The design walkthrough: the serial chain in detail, the ask-password protocol the VM test drives, and why `order` is explicit rather than name-derived. |
-| `experiments/` | Runnable trials with recorded results — see [`experiments/README.md`](experiments/README.md). |
-| `studies/` | Written investigations that motivate design decisions — see [`studies/README.md`](studies/README.md). |
-
-## Related projects
-
-Part of the same small, independently-usable NixOS module family:
-[nixnas](https://github.com/corbet-nix/nixnas) (the
-serial-unlock-with-keyring-cache mechanism this module generalises out of its
-`modules/storage/connect.nix`), [nixvault](https://github.com/corbet-nix/nixvault-corbet-ch)
-(the VM-test pattern this project's own `checks/lifecycle-vm-test.nix`
-copies, and the module this repo's own vault-as-a-chain-member boundary
-refers to), [nixfs](https://github.com/corbet-nix/nixfs-corbet-ch) (the
-"one file, both backends" export shape this project's dual-backend export
-copies), and [nixboot](https://github.com/corbet-nix/nixboot-corbet-ch)
-(the prose-option, one-knob-one-owner house style, and the initrd-side unlock
-`raiseMode = "preopened"` composes with). nixluks has no build-time dependency
-on any of them — it is built to sit on any host, independent of whatever
-boot stance or vault that host uses.
+| `flake.nix` | Flake outputs: modules, `lib.devicePathType`, checks, and formatter. |
+| `modules/nixluks.nix` | Options, assertions, crypttab, systemd units, and the three tools. Exported for both backends. |
+| `modules/initrd.nix` | NixOS-only module that opens opted-in volumes in the initrd. |
+| `lib/device-path.nix` | The by-id/by-uuid/by-partlabel device path type. |
+| `checks/default.nix` | Eval-time tests for the base module, plus the runtime test import. |
+| `checks/initrd.nix` | Eval-time tests for the initrd module. |
+| `checks/lifecycle-vm-test.nix` | `pkgs.testers.nixosTest` runtime harness. |
+| `docs/index.md` | Design walkthrough of the serial chain, ordering, ask-password protocol, and verification. |
+| `.ci/ccid.toml`, `.ci/run-cached.sh` | CI check selection and runner. |
 
 ## Licence
 
