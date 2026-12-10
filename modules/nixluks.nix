@@ -499,9 +499,9 @@ let
             physical disk's by-id string with nothing asserting they agreed -- `nixstorage.layout`
             (which WRITES PARTITION TABLES), this option, and nixvault's own device fields. A
             drifted string here means an unlock declaration and a layout run disagree about which
-            disk is which -- and the drift does not even need a typo to happen: on 2026-07-29 a
-            reboot alone moved a rescue stick from sdr to sdq while an unrelated blank 239 GiB
-            drive took over sdr, so a perfectly correct by-id string typed once can go stale the
+            disk is which -- and the drift does not even need a typo to happen: a reboot alone can
+            renumber kernel device names (a removable stick and an unrelated blank drive swap
+            letters), so a perfectly correct by-id string typed once can go stale the
             moment a disk is re-seated. `nixstorage.disks` is the one place that gets corrected
             when that happens; naming it here means this volume inherits the fix for free instead
             of needing its own separate edit.
@@ -633,8 +633,8 @@ let
               (the default): `nofail` plus a FINITE wait (`initrdUnlock.timeoutSec`) -- a missing or
               dead disk is skipped, never blocks the boot -- the data-member stance.
 
-              THE FIELD INCIDENT THIS PINS: nixnas's own `modules/boot/disk.nix` documents a real
-              lockout (2026-07-04) -- a slow-POST server plus an unanswered LUKS prompt hit
+              THE FAILURE THIS PINS: a real lockout was seen with a slow-POST server plus an
+              unanswered LUKS prompt: it hit
               systemd's `DefaultDeviceTimeoutSec` (90s) on the BACKING DEVICE JOB (not the password
               query, which already waits forever) and dropped into a locked emergency shell with no
               root credential yet. `x-systemd.device-timeout=0` on the crypttab entry is the proven
