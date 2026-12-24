@@ -81,7 +81,7 @@ let
   # `seq` reaches the wrapping throw without deep-forcing the whole system closure.
   nixosBuildFails =
     extraConfig:
-    !(builtins.tryEval (builtins.seq (evalNixos extraConfig).system.build.toplevel true)).success;
+    !(builtins.tryEval (builtins.seq (evalNixos extraConfig).system.build.toplevel.drvPath true)).success;
 
   check = name: ok: detail: { inherit name ok detail; };
 
@@ -135,7 +135,7 @@ let
 
   nixosBuildFailsWithFakeDisks =
     extraConfig:
-    !(builtins.tryEval (builtins.seq (evalNixosWithFakeDisks extraConfig).system.build.toplevel true))
+    !(builtins.tryEval (builtins.seq (evalNixosWithFakeDisks extraConfig).system.build.toplevel.drvPath true))
     .success;
 
   fromDiskBase = {
