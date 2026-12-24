@@ -191,7 +191,7 @@ different concern; nixluks remains usable without any of them.
 
 ## Checks and tests
 
-`checks.<system>` contains three outputs:
+Two outputs of `checks.<system>` and one test on demand:
 
 | Check | Kind | What it verifies |
 |---|---|---|
@@ -199,7 +199,11 @@ different concern; nixluks remains usable without any of them.
 | `initrd-eval-tests` | Eval-time | `initrdUnlock` option rendering, the `raiseMode = "preopened"` requirement, critical versus non-critical timeout options, exclusion of volumes that did not opt in, and ordering identical to the post-boot chain. |
 | `lifecycle-vm-test` | Runtime (`pkgs.testers.nixosTest`) | Opens two loopback-backed LUKS2 volumes with one passphrase prompt, checks the keyring cache serves the second, checks a wrong passphrase fails cleanly, checks `nixluks-verify` detects a hand-added keyslot with a different KDF, and checks a header backup is a valid, readable LUKS2 header. Also checks that one wrongly permissioned backup destination does not block backups for other volumes. |
 
-The checks are wired into `nix flake check`. CI selects a check set from
+`lifecycle-vm-test` starts a virtual machine and is not in `checks`: it is in
+`lib.checkSets.on-demand.<system>`, which neither `nix flake check` nor a CI job builds. By hand:
+`nix build .#lib.checkSets.on-demand.x86_64-linux.lifecycle-vm-test`. A push therefore does not check the unlock chain it proves.
+
+The other checks are wired into `nix flake check`. CI selects a check set from
 `.ci/ccid.toml` (`native` and `list` for the verify job; `all-systems` for the
 manual heavy job) and runs it with `.ci/run-cached.sh`.
 

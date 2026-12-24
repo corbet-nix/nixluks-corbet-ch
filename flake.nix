@@ -27,6 +27,27 @@
       ];
       forAllSystems = lib.genAttrs supportedSystems;
       pkgsFor = system: import nixpkgs { inherit system; };
+
+      # Tests that start a machine: on demand only, so neither `nix flake check` nor a CI job builds them.
+      machineTests = [
+        "lifecycle-vm-test"
+      ];
+
+      allChecks = forAllSystems (
+        system:
+        (import ./checks {
+          pkgs = pkgsFor system;
+          inherit lib nixpkgs system;
+          nixluksModule = self.nixosModules.nixluks;
+          systemManagerLib = system-manager.lib;
+        })
+        // (import ./checks/initrd.nix {
+          pkgs = pkgsFor system;
+          inherit lib nixpkgs system;
+          nixluksModule = self.nixosModules.nixluks;
+          nixluksInitrdModule = self.nixosModules.initrd;
+        })
+      );
     in
     {
       nixosModules.nixluks = ./modules/nixluks.nix;
@@ -52,21 +73,12 @@
       # exposes lib.catalogue and nixvault exposes lib.manifest.
       lib.devicePathType = import ./lib/device-path.nix { inherit lib; };
 
-      checks = forAllSystems (
-        system:
-        (import ./checks {
-          pkgs = pkgsFor system;
-          inherit lib nixpkgs system;
-          nixluksModule = self.nixosModules.nixluks;
-          systemManagerLib = system-manager.lib;
-        })
-        // (import ./checks/initrd.nix {
-          pkgs = pkgsFor system;
-          inherit lib nixpkgs system;
-          nixluksModule = self.nixosModules.nixluks;
-          nixluksInitrdModule = self.nixosModules.initrd;
-        })
-      );
+      checks = nixpkgs.lib.mapAttrs (_: c: removeAttrs c machineTests) allChecks;
+
+      # The tests that start a machine, whole. By hand: nix build .#lib.checkSets.on-demand.x86_64-linux.<name>
+      lib.checkSets.on-demand = nixpkgs.lib.mapAttrs (
+        _: c: nixpkgs.lib.getAttrs (builtins.filter (n: c ? ${n}) machineTests) c
+      ) allChecks;
 
       formatter = forAllSystems (system: (pkgsFor system).nixfmt-rfc-style);
     };
