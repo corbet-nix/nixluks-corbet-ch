@@ -200,8 +200,8 @@ Two outputs of `checks.<system>` and one test on demand:
 | `lifecycle-vm-test` | Runtime (`pkgs.testers.nixosTest`) | Opens two loopback-backed LUKS2 volumes with one passphrase prompt, checks the keyring cache serves the second, checks a wrong passphrase fails cleanly, checks `nixluks-verify` detects a hand-added keyslot with a different KDF, and checks a header backup is a valid, readable LUKS2 header. Also checks that one wrongly permissioned backup destination does not block backups for other volumes. |
 
 `lifecycle-vm-test` starts a virtual machine and is not in `checks`: it is in
-`lib.checkSets.on-demand.<system>`, which neither `nix flake check` nor a CI job builds. By hand:
-`nix build .#lib.checkSets.on-demand.x86_64-linux.lifecycle-vm-test`. A push therefore does not check the unlock chain it proves.
+`legacyPackages.<system>`, named in `lib.checkSets.on-demand`, which neither `nix flake check` nor a CI job builds. By hand:
+`nix build -L .#lifecycle-vm-test`. A push therefore does not check the unlock chain it proves.
 
 The other checks are wired into `nix flake check`. CI selects a check set from
 `.ci/ccid.toml` (`native` and `list` for the verify job; `all-systems` for the
